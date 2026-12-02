@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { SiteIcon, SocialIcon } from "../../components/site-icon";
 import { site } from "../../content/site";
 import { request } from "../../lib/api";
@@ -26,7 +27,10 @@ export function InstagramFeed({ desktop = false }: { desktop?: boolean }) {
     refetchInterval: false,
   });
 
-  const hasPosts = posts !== undefined && posts.length > 0;
+  // Instagram thumbnail URLs expire; a post whose image fails to load is hidden.
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  const visible = posts?.filter((post) => !failed.has(post.id)) ?? [];
+  const hasPosts = visible.length > 0;
 
   return (
     <>
@@ -42,7 +46,7 @@ export function InstagramFeed({ desktop = false }: { desktop?: boolean }) {
             desktop && "mb-8 min-h-0 flex-1 content-start",
           )}
         >
-          {posts.map((post) => (
+          {visible.map((post) => (
             <li key={post.id}>
               <a
                 className="group relative block aspect-square overflow-hidden rounded-xs bg-muted"
@@ -56,6 +60,7 @@ export function InstagramFeed({ desktop = false }: { desktop?: boolean }) {
                   alt={describe(post)}
                   loading="lazy"
                   referrerPolicy="no-referrer"
+                  onError={() => setFailed((current) => new Set(current).add(post.id))}
                 />
                 {post.mediaType !== "IMAGE" && (
                   <span className="absolute top-1 right-1 rounded-xs bg-foreground/70 px-1 text-xs font-bold text-background">
