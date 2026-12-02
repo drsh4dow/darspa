@@ -1,5 +1,5 @@
 import { and, desc, eq, lte, notInArray, sql } from "drizzle-orm";
-import { Clock, Config, Context, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Cause, Clock, Config, Context, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http";
 import type { Viewer } from "../shared/contracts";
 import { Database, execute } from "./db/database";
@@ -33,7 +33,14 @@ const media = Schema.Struct({
   ),
 });
 
-const providerError = Schema.Struct({ error: Schema.Struct({ code: Schema.Finite }) });
+const providerError = Schema.Struct({
+  error: Schema.Struct({
+    code: Schema.Finite,
+    error_subcode: Schema.optionalKey(Schema.Finite),
+    type: Schema.optionalKey(Schema.String),
+    message: Schema.optionalKey(Schema.String),
+  }),
+});
 
 // Identifies the configured credential without keeping the token in D1.
 const fingerprint = (userId: string, token: string) =>
@@ -156,7 +163,11 @@ export class Instagram extends Context.Service<Instagram>()("darspa/Instagram", 
       userId: string,
       token: string,
     ) {
-      const response = yield* fetchPosts(userId, token).pipe(Effect.option);
+      // Logs carry the provider's status and error, never the token.
+      const response = yield* fetchPosts(userId, token).pipe(
+        Effect.tapError((error) => Effect.logWarning("Instagram request failed:", error.message)),
+        Effect.option,
+      );
 
       if (Option.isNone(response)) return "unavailable";
 
@@ -165,12 +176,20 @@ export class Instagram extends Context.Service<Instagram>()("darspa/Instagram", 
           response.value,
         ).pipe(Effect.option);
 
+        yield* Effect.logWarning("Instagram rejected the request:", {
+          status: response.value.status,
+          error: Option.getOrNull(failure)?.error ?? null,
+        });
+
         return Option.isSome(failure) && failure.value.error.code === oauthErrorCode
           ? "reconnect"
           : "unavailable";
       }
 
       const body = yield* HttpClientResponse.schemaBodyJson(media)(response.value).pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("Instagram response was not understood:", error.message.slice(0, 500)),
+        ),
         Effect.option,
       );
 
@@ -240,7 +259,11 @@ export class Instagram extends Context.Service<Instagram>()("darspa/Instagram", 
       }
 
       const outcome = yield* synchronize(userId, token).pipe(
-        Effect.catchCause(() => Effect.succeed("unavailable")),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Instagram refresh crashed:", Cause.pretty(cause).slice(0, 800)).pipe(
+            Effect.as("unavailable"),
+          ),
+        ),
       );
 
       const finished = yield* Clock.currentTimeMillis;
